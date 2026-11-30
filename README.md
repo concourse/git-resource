@@ -84,6 +84,10 @@ private_key: |
     <td>Repository where GitHub App is installed. <code>github_app_user</code> must also be set.</td>
   </tr>
   <tr>
+    <td><code>github_api_url</code> (Optional)</td>
+    <td>GitHub REST API base URL for GitHub App authentication. Defaults to <code>https://api.github.com</code> for GitHub.com, <code>https://api.HOST</code> for Enterprise Cloud hosts ending in <code>.ghe.com</code>, and <code>https://HOST/api/v3</code> for other hosts (Enterprise Server). Ports are preserved. An explicit HTTPS URL overrides detection; trailing slashes are removed. Embedded credentials, query strings, and fragments are not supported.</td>
+  </tr>
+  <tr>
     <td><code>password</code> (Optional)</td>
     <td>Password for HTTP(S) auth when pulling/pushing.</td>
   </tr>
@@ -515,6 +519,44 @@ resources:
       ...
       -----END RSA PRIVATE KEY-----
 ```
+
+### GitHub App authentication on GitHub Enterprise
+
+Register and install the App on the target GitHub instance, granting access to
+the repository. Contents read permission is needed for `check` and `get`;
+Contents write permission is needed for `put`, subject to repository rules.
+Use an HTTPS repository URI with a DNS hostname or IPv4 address, optionally with
+a port. Embedded credentials, query strings, and fragments are not supported.
+
+For Enterprise Server, the API endpoint is automatically derived from the
+repository URI. You can also set it explicitly:
+
+```yaml
+resources:
+- name: source-code
+  type: git
+  source:
+    uri: https://github.example.com/my-org/my-repo.git
+    branch: main
+    github_app_id: ((github-app.id))
+    github_app_org: my-org
+    github_app_private_key: ((github-app.private-key))
+    github_api_url: https://github.example.com/api/v3
+```
+
+The API URL receives the App JWT, so only configure a trusted endpoint. Git
+credentials remain scoped to the repository host, even if the API host differs.
+If an internal CA is required, provide a trusted CA bundle to both curl
+(`CURL_CA_BUNDLE`) and Git (`GIT_SSL_CAINFO`) in the resource container. The
+`skip_ssl_verification` setting affects Git only, not the API requests.
+
+Do not enable `debug: true` when using App credentials: shell tracing can expose
+private keys and tokens. Each resource invocation generates an installation
+token; tokens are not refreshed within a long-running invocation.
+
+The API requests currently use `X-GitHub-Api-Version: 2026-03-10`. Verify that your
+Enterprise Server supports this version; configurable API-version support is a
+separate follow-up to endpoint selection.
 
 ## Behavior
 

@@ -3,7 +3,7 @@
 set -e
 
 source $(dirname $0)/helpers.sh
-source /opt/resource/common.sh
+source "$resource_dir/common.sh"
 
 it_has_no_url_in_metadata_when_remote_is_not_configured() {
     local repo=$(init_repo)
@@ -513,6 +513,110 @@ it_sets_credential_helper_for_repo_github_app() {
     git config unset --global credential.https://mycompany.ghe.com.helper
 }
 
+it_resolves_github_app_api_urls() {
+    test "$(get_github_app_api_url https://github.com/org/repo.git)" = "https://api.github.com"
+    test "$(get_github_app_api_url https://company.ghe.com/org/repo.git)" = "https://api.company.ghe.com"
+    test "$(get_github_app_api_url https://github.tools.sap/org/repo.git)" = "https://github.tools.sap/api/v3"
+    test "$(get_github_app_api_url https://github.tools.sap:8443/org/repo.git)" = "https://github.tools.sap:8443/api/v3"
+    test "$(get_github_app_api_url https://GITHUB.COM/org/repo.git)" = "https://api.github.com"
+    test "$(get_github_app_api_url https://notghe.com/org/repo.git)" = "https://notghe.com/api/v3"
+}
+
+it_honors_github_app_api_url_override() {
+    test "$(get_github_app_api_url https://github.tools.sap/org/repo.git https://api.example.com/custom/api///)" = "https://api.example.com/custom/api"
+    test "$(get_github_app_api_url https://github.com/org/repo.git https://api.example.com)" = "https://api.example.com"
+}
+
+it_rejects_invalid_github_app_urls() {
+    local invalid
+    for invalid in \
+      http://github.tools.sap/org/repo \
+      https://user:password@github.tools.sap/org/repo \
+      https://github.tools.sap/org/repo?query=1 \
+      https://github.tools.sap/org/repo#fragment \
+      'https://github.tools.sap/org/repo with spaces' \
+      'https://github.tools.sap\\evil/org/repo' \
+      'https://github.tools.sap/org\\repo' \
+      https://github.tools.sap:invalid/org/repo; do
+      if get_github_app_api_url "$invalid" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+        echo "unexpected success for invalid repository URL" >&2
+        return 1
+      fi
+      test ! -s "$TMPDIR/output"
+      test -s "$TMPDIR/error"
+      if get_github_app_api_url https://github.com/org/repo "$invalid" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+        echo "unexpected success for invalid API URL" >&2
+        return 1
+      fi
+      test ! -s "$TMPDIR/output"
+      test -s "$TMPDIR/error"
+    done
+    if get_github_app_api_url https://github.tools.sap > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+      return 1
+    fi
+    test ! -s "$TMPDIR/output"
+    test -s "$TMPDIR/error"
+}
+
+it_sets_enterprise_github_app_credentials_on_git_host() (
+    # Isolate global configuration and function mocks from other tests.
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    local input
+    input=$(jq -n '{source: {
+      uri: "https://github.tools.sap:8443/org/repo.git",
+      github_app_id: "123",
+      github_app_private_key: "mock-key",
+      github_app_org: "org"
+    }}')
+
+    create_github_app_jwt() { echo "mock-jwt"; }
+    get_github_app_install_id() {
+      test "$1" = "$expected_api_url" || return 1
+      test "$2" = "mock-jwt" || return 1
+      test "$3" = "org" || return 1
+      echo "456"
+    }
+    get_github_app_access_token() {
+      test "$1" = "$expected_api_url" || return 1
+      test "$2" = "mock-jwt" || return 1
+      test "$3" = "456" || return 1
+      echo "mock-token"
+    }
+
+    local expected_api_url="https://github.tools.sap:8443/api/v3"
+    setup_github_app_credentials "$input"
+    test "$(git config --global --get credential.https://github.tools.sap:8443.helper)" = '!f() { echo "username=x-access-token"; echo "password=mock-token"; }; f'
+
+    expected_api_url="https://api.example.com/custom/api"
+    input=$(jq --arg url "$expected_api_url/" '.source.github_api_url = $url' <<< "$input")
+    setup_github_app_credentials "$input"
+    test "$(git config --global --get credential.https://github.tools.sap:8443.helper)" = '!f() { echo "username=x-access-token"; echo "password=mock-token"; }; f'
+    test -z "$(git config --global --get credential.https://api.example.com.helper || true)"
+)
+
+it_rejects_invalid_api_url_before_github_app_authentication() (
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    local input
+    input=$(jq -n '{source: {
+      uri: "https://github.tools.sap/org/repo.git",
+      github_app_id: "123",
+      github_app_private_key: "mock-key",
+      github_app_org: "org",
+      github_api_url: "https://user:password@api.example.com/api/v3"
+    }}')
+    create_github_app_jwt() { touch "$TMPDIR/signing-called"; echo "mock-jwt"; }
+    if setup_github_app_credentials "$input" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+      return 1
+    fi
+    test ! -e "$TMPDIR/signing-called"
+    test ! -s "$TMPDIR/output"
+    test -s "$TMPDIR/error"
+    test -z "$(git config --global --get-regexp '^credential\.' || true)"
+    ! grep -q 'user:password' "$TMPDIR/error"
+)
+
 run it_has_no_url_in_metadata_when_remote_is_not_configured
 run it_has_no_url_in_metadata_when_remote_is_not_known
 
@@ -539,3 +643,8 @@ run it_has_no_credential_helper_when_github_app_missing_target
 run it_sets_credential_helper_for_org_github_app
 run it_sets_credential_helper_for_user_github_app
 run it_sets_credential_helper_for_repo_github_app
+run it_resolves_github_app_api_urls
+run it_honors_github_app_api_url_override
+run it_rejects_invalid_github_app_urls
+run it_sets_enterprise_github_app_credentials_on_git_host
+run it_rejects_invalid_api_url_before_github_app_authentication

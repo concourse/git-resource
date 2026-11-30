@@ -384,6 +384,47 @@ get_github_app_access_token() {
   echo "$access_token"
 }
 
+get_github_app_host() {
+  local url=$1
+  local authority_pattern='[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]+)?'
+  local url_pattern="^https://(${authority_pattern})(/[^?#[:space:]\\\\]*)?$"
+
+  if [[ ! $url =~ $url_pattern ]]; then
+    echo "github app authentication requires an HTTPS URL with a hostname and no embedded credentials, query, or fragment" >&2
+    return 1
+  fi
+
+  printf '%s\n' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]'
+}
+
+get_github_app_api_url() {
+  local uri=$1
+  local override=${2:-}
+  local host
+  host=$(get_github_app_host "$uri") || return 1
+
+  if [[ ! $uri =~ ^https://[^/]+/.+ ]]; then
+    echo "github app authentication requires a repository path in source.uri" >&2
+    return 1
+  fi
+
+  if [ -n "$override" ]; then
+    get_github_app_host "$override" > /dev/null || return 1
+    while [[ $override == */ ]]; do
+      override=${override%/}
+    done
+    printf '%s\n' "$override"
+    return
+  fi
+
+  case ${host%%:*} in
+    github.com | *.ghe.com)
+      printf 'https://api.%s\n' "$host" ;;
+    *)
+      printf 'https://%s/api/v3\n' "$host" ;;
+  esac
+}
+
 setup_github_app_credentials() {
   local uri=$(jq -r '.source.uri // empty' <<< "$1")
   local app_id=$(jq -r '.source.github_app_id // empty' <<< "$1")
@@ -391,18 +432,16 @@ setup_github_app_credentials() {
   local org=$(jq -r '.source.github_app_org // empty' <<< "$1")
   local user=$(jq -r '.source.github_app_user // empty' <<< "$1")
   local repo=$(jq -r '.source.github_app_repo // empty' <<< "$1")
+  local api_url=$(jq -r '.source.github_api_url // empty' <<< "$1")
 
   if [[ ! ( -n "${uri}" && -n "${app_id}" && -n "${private_key}" && ( -n "${org}" || -n "${user}" )) ]]; then
     return
   fi
 
-  if [[ ! $uri =~ ^(https://)([^/]+)/.*$ ]]; then
-    echo "github app authentication needs an https:// source.uri"
-    return 1
-  fi
-
-  local host=${BASH_REMATCH[2]}
-  local base_api_url="https://api.${host}"
+  local host
+  host=$(get_github_app_host "$uri") || return 1
+  local base_api_url
+  base_api_url=$(get_github_app_api_url "$uri" "$api_url") || return 1
 
   local now=$(date +%s)
   local iat=$((${now} - 60))  # Issues 60 seconds in the past
