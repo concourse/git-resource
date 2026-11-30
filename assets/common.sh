@@ -316,19 +316,60 @@ create_github_app_jwt() {
 
   local header=$(echo -n "${header_json}" | b64enc)
 
-  local payload_json="{\"iat\":${iat},\"exp\":${exp},\"iss\":\"${client_id}\"}"
+  local payload_json
+  payload_json=$(jq -cn --arg iss "$client_id" --argjson iat "$iat" --argjson exp "$exp" \
+    '{iat: $iat, exp: $exp, iss: $iss}') || return 1
 
   local payload=$(echo -n "${payload_json}" | b64enc)
 
   local header_payload="${header}.${payload}"
   local signature
-  signature=$(set -o pipefail; openssl dgst -sha256 -sign <(echo -n "${pem}") \
+  signature=$(set -o pipefail; openssl dgst -sha256 -sign <(echo -n "${pem}") 2>/dev/null \
       <(echo -n "${header_payload}") | b64enc) || {
     echo "error: openssl signing failed" >&2
     return 1
   }
 
   echo "${header_payload}.${signature}"
+}
+
+github_app_api_request() {
+  local method=$1
+  local url=$2
+  local jwt=$3
+  local api_version=$4
+
+  if [[ ! $api_version =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    echo "github_api_version must be a date in YYYY-MM-DD format" >&2
+    return 1
+  fi
+
+  local response_file
+  response_file=$(mktemp "$TMPDIR/git-resource-github-response.XXXXXX") || return 1
+  local curl_status=0
+  local http_status
+  # A file lets curl discard a failed response body before retrying.
+  http_status=$(curl --max-time 30 --retry 3 --silent --show-error --fail-with-body \
+    --output "$response_file" --write-out '%{http_code}' -X "$method" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: ${api_version}" \
+    -H "Authorization: Bearer ${jwt}" "$url" 2>/dev/null) || curl_status=$?
+
+  [[ $http_status =~ ^[0-9]{3}$ ]] || http_status=000
+  if [[ $curl_status != 0 || ! $http_status =~ ^2[0-9]{2}$ ]]; then
+    rm -f "$response_file"
+    echo "github app API request failed (curl exit ${curl_status}, HTTP ${http_status}); check connectivity, TLS trust, API version, and App installation" >&2
+    return 1
+  fi
+
+  local response
+  response=$(cat "$response_file") || {
+    rm -f "$response_file"
+    echo "failed to read github app API response" >&2
+    return 1
+  }
+  rm -f "$response_file"
+  printf '%s\n' "$response"
 }
 
 get_github_app_install_id() {
@@ -341,6 +382,7 @@ get_github_app_install_id() {
   local org=$3
   local user=$4
   local repo=$5
+  local api_version=${6:-2022-11-28}
   local install_url=""
 
   if [ -n "$user" ] && [ -z "$repo" ]; then
@@ -354,16 +396,16 @@ get_github_app_install_id() {
     return 1
   fi
 
-  local install_id_resp=$(curl --max-time 30 --retry 3 -s -X GET -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2026-03-10" -H "Authorization: Bearer ${jwt}" "$install_url")
-  local install_id=$(jq -r '.id // empty' <<< "$install_id_resp")
-
-  if [ -z "$install_id" ]; then
-    echo "error: $install_id_resp" >&2
+  local install_id_resp
+  install_id_resp=$(github_app_api_request GET "$install_url" "$jwt" "$api_version") || return 1
+  local install_id
+  install_id=$(jq -ers 'select(length == 1) | .[0].id |
+    select(type == "number") | select(. > 0 and floor == .)' <<< "$install_id_resp" 2>/dev/null) || {
+    echo "github app installation response is invalid or missing a positive installation ID" >&2
     return 1
-  fi
+  }
 
-  echo $install_id
+  echo "$install_id"
 }
 
 get_github_app_access_token() {
@@ -371,15 +413,16 @@ get_github_app_access_token() {
   local base_api_url=$1
   local jwt=$2
   local install_id=$3
+  local api_version=${4:-2022-11-28}
 
-  local access_token_resp=$(curl --max-time 30 --retry 3 -s -X POST -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2026-03-10" -H "Authorization: Bearer ${jwt}" "${base_api_url}/app/installations/${install_id}/access_tokens")
-  local access_token=$(jq -r '.token // empty' <<< "$access_token_resp")
-
-  if [ -z "$access_token" ]; then
-      echo "error: $access_token_resp" >&2
+  local access_token_resp
+  access_token_resp=$(github_app_api_request POST "${base_api_url}/app/installations/${install_id}/access_tokens" "$jwt" "$api_version") || return 1
+  local access_token
+  access_token=$(jq -ers 'select(length == 1) | .[0].token |
+    select(type == "string") | select(test("\\A[A-Za-z0-9_-]+\\z"))' <<< "$access_token_resp" 2>/dev/null) || {
+    echo "github app access token response is invalid or missing a valid token" >&2
     return 1
-  fi
+  }
 
   echo "$access_token"
 }
@@ -438,6 +481,13 @@ setup_github_app_credentials() {
     return
   fi
 
+  local api_version
+  api_version=$(jq -er '.source.github_api_version | if . == null then "2022-11-28" else . end |
+    select(type == "string") | select(test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z"))' <<< "$1" 2>/dev/null) || {
+    echo "github_api_version must be a date in YYYY-MM-DD format" >&2
+    return 1
+  }
+
   local host
   host=$(get_github_app_host "$uri") || return 1
   local base_api_url
@@ -448,23 +498,26 @@ setup_github_app_credentials() {
   local exp=$((${now} + 600)) # Expires 10 minutes in the future
 
   local jwt
-  jwt=$(create_github_app_jwt "$app_id" "$private_key" "$iat" "$exp")
+  jwt=$(create_github_app_jwt "$app_id" "$private_key" "$iat" "$exp") || {
+    echo "failed to create github app jwt" >&2
+    return 1
+  }
   if [[ -z "$jwt" ]]; then
-    echo "failed to create github app jwt"
+    echo "failed to create github app jwt" >&2
     return 1
   fi
 
   local install_id
-  install_id=$(get_github_app_install_id "$base_api_url" "$jwt" "$org" "$user" "$repo")
+  install_id=$(get_github_app_install_id "$base_api_url" "$jwt" "$org" "$user" "$repo" "$api_version") || return 1
   if [[ -z "$install_id" ]]; then
-    echo "failed to get github app installation id"
+    echo "failed to get github app installation id" >&2
     return 1
   fi
 
   local access_token
-  access_token=$(get_github_app_access_token "$base_api_url" "$jwt" "$install_id")
+  access_token=$(get_github_app_access_token "$base_api_url" "$jwt" "$install_id" "$api_version") || return 1
   if [[ -z "$access_token" ]]; then
-    echo "failed to get github app access token"
+    echo "failed to get github app access token" >&2
     return 1
   fi
 

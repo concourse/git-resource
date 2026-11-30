@@ -88,6 +88,10 @@ private_key: |
     <td>GitHub REST API base URL for GitHub App authentication. Defaults to <code>https://api.github.com</code> for GitHub.com, <code>https://api.HOST</code> for Enterprise Cloud hosts ending in <code>.ghe.com</code>, and <code>https://HOST/api/v3</code> for other hosts (Enterprise Server). Ports are preserved. An explicit HTTPS URL overrides detection; trailing slashes are removed. Embedded credentials, query strings, and fragments are not supported.</td>
   </tr>
   <tr>
+    <td><code>github_api_version</code> (Optional)</td>
+    <td>REST API version sent in the <code>X-GitHub-Api-Version</code> header for GitHub App requests. Defaults to <code>2022-11-28</code>. Specify a string in <code>YYYY-MM-DD</code> format supported by the target GitHub instance.</td>
+  </tr>
+  <tr>
     <td><code>password</code> (Optional)</td>
     <td>Password for HTTP(S) auth when pulling/pushing.</td>
   </tr>
@@ -542,6 +546,7 @@ resources:
     github_app_org: my-org
     github_app_private_key: ((github-app.private-key))
     github_api_url: https://github.example.com/api/v3
+    github_api_version: "2022-11-28"
 ```
 
 The API URL receives the App JWT, so only configure a trusted endpoint. Git
@@ -554,9 +559,22 @@ Do not enable `debug: true` when using App credentials: shell tracing can expose
 private keys and tokens. Each resource invocation generates an installation
 token; tokens are not refreshed within a long-running invocation.
 
-The API requests currently use `X-GitHub-Api-Version: 2026-03-10`. Verify that your
-Enterprise Server supports this version; configurable API-version support is a
-separate follow-up to endpoint selection.
+The API version defaults to `2022-11-28`; set `github_api_version` if your instance
+requires another supported version. GitHub Enterprise Server release versions and
+REST API versions are different: check the instance's supported API versions.
+
+Failed API requests stop the resource operation and report the curl exit code and
+HTTP status without logging response bodies or raw curl diagnostics. For HTTP
+`000`, check container DNS, VPN/proxy connectivity, and CA trust (curl exit `60`
+indicates certificate verification failure). For `401`, check the App ID, private
+key, and system clock; for `403`/`404`, check installation access and permissions.
+An unsupported or retired API version may return `400` or `410`. Redirects are not
+followed; configure the final API endpoint directly.
+
+See [manual Enterprise App testing](docs/github-app-enterprise-testing.md) for
+build commands, a private-repository check/get/put smoke test, and Concourse
+validation steps. The existing SSH/proxy integration suite does not test App
+authentication.
 
 ## Behavior
 

@@ -1697,3 +1697,72 @@ get_github_app_private_key() {
 get_github_app_private_key_json() {
     jq -Rs . <<< "$(get_github_app_private_key)"
 }
+
+assert_github_app_curl_request() {
+    local method=$1 url=$2 jwt=$3 version=$4
+    shift 4
+    test -f "${9}" || return 1
+    local expected=(--max-time 30 --retry 3 --silent --show-error --fail-with-body
+      --output "${9}" --write-out '%{http_code}' -X "$method"
+      -H "Accept: application/vnd.github+json"
+      -H "X-GitHub-Api-Version: $version"
+      -H "Authorization: Bearer $jwt" "$url")
+    test "$#" -eq "${#expected[@]}" || return 1
+    local arg
+    for arg in "${expected[@]}"; do
+      test "$1" = "$arg" || return 1
+      shift
+    done
+}
+
+mock_github_app_curl_response() {
+    local body=$1 status=$2
+    shift 2
+    printf '%s' "$body" > "${9}"
+    printf '%s' "$status"
+}
+
+assert_github_app_authentication_stops_entrypoint() (
+    local entrypoint=$1
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    local input
+    input=$(jq -n --arg key "$(get_github_app_private_key)" '{source: {
+      uri: "https://github.tools.sap/org/repo.git",
+      branch: "main",
+      github_app_id: "123",
+      github_app_private_key: $key,
+      github_app_org: "org",
+      github_api_version: "2022-11-28"
+    }, version: {ref: "mock-ref"}, params: {repository: "repo"}}')
+    [[ $entrypoint != check ]] || input=$(jq 'del(.params, .version)' <<< "$input")
+    [[ $entrypoint != in ]] || input=$(jq 'del(.params)' <<< "$input")
+
+    curl() {
+      touch "$TMPDIR/api-called"
+      mock_github_app_curl_response '{"message":"secret-response-body"}' 401 "$@"
+      echo "secret-curl-diagnostic" >&2
+      return 22
+    }
+    git() {
+      if [[ $1 == config ]]; then
+        command git "$@"
+      else
+        touch "$TMPDIR/git-operation-called"
+        return 1
+      fi
+    }
+    export -f curl git mock_github_app_curl_response
+
+    if bash "$resource_dir/$entrypoint" "$TMPDIR/destination" <<< "$input" \
+      > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+      echo "entrypoint should fail on App authentication failure" >&2
+      return 1
+    fi
+    test -e "$TMPDIR/api-called"
+    test ! -e "$TMPDIR/git-operation-called"
+    test ! -s "$TMPDIR/output"
+    grep -q 'HTTP 401' "$TMPDIR/error"
+    ! grep -q 'secret-' "$TMPDIR/error"
+    test -z "$(command git config --global --get-regexp '^credential\.' || true)"
+)

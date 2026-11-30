@@ -181,18 +181,8 @@ it_gets_github_app_install_id_when_user_set() {
     local repo=""
 
     curl() {
-      test "${5}" = "-s" || return 1
-      test "${6}" = "-X" || return 1
-      test "${7}" = "GET" || return 1
-      test "${8}" = "-H" || return 1
-      test "${9}" = "Accept: application/vnd.github+json" || return 1
-      test "${10}" = "-H" || return 1
-      test "${11}" = "X-GitHub-Api-Version: 2026-03-10" || return 1
-      test "${12}" = "-H" || return 1
-      test "${13}" = "Authorization: Bearer my-jwt" || return 1
-      test "${14}" = "https://api.company.ghe.com/users/company_user/installation" || return 1
-
-      echo '{"id": 999911}'
+      assert_github_app_curl_request GET https://api.company.ghe.com/users/company_user/installation my-jwt 2022-11-28 "$@" || return 1
+      mock_github_app_curl_response '{"id": 999911}' 200 "$@"
     }
     test $(get_github_app_install_id "$base_api_url" "$jwt" "$org" "$user" "$repo") = 999911
     unset curl
@@ -206,18 +196,8 @@ it_gets_github_app_install_id_when_org_set() {
     local repo=""
 
     curl() {
-      test "${5}" = "-s" || return 1
-      test "${6}" = "-X" || return 1
-      test "${7}" = "GET" || return 1
-      test "${8}" = "-H" || return 1
-      test "${9}" = "Accept: application/vnd.github+json" || return 1
-      test "${10}" = "-H" || return 1
-      test "${11}" = "X-GitHub-Api-Version: 2026-03-10" || return 1
-      test "${12}" = "-H" || return 1
-      test "${13}" = "Authorization: Bearer fakejwt" || return 1
-      test "${14}" = "https://api.something.ghe.com/orgs/an_org/installation" || return 1
-
-      echo '{"id": 123456}'
+      assert_github_app_curl_request GET https://api.something.ghe.com/orgs/an_org/installation fakejwt 2022-11-28 "$@" || return 1
+      mock_github_app_curl_response '{"id": 123456}' 200 "$@"
     }
     test $(get_github_app_install_id "$base_api_url" "$jwt" "$org" "$user" "$repo") = "123456"
     unset curl
@@ -231,18 +211,8 @@ it_gets_github_app_install_id_when_user_repo_set() {
     local repo="a-concourse-resource"
 
     curl() {
-      test "${5}" = "-s" || return 1
-      test "${6}" = "-X" || return 1
-      test "${7}" = "GET" || return 1
-      test "${8}" = "-H" || return 1
-      test "${9}" = "Accept: application/vnd.github+json" || return 1
-      test "${10}" = "-H" || return 1
-      test "${11}" = "X-GitHub-Api-Version: 2026-03-10" || return 1
-      test "${12}" = "-H" || return 1
-      test "${13}" = "Authorization: Bearer dummyjwt" || return 1
-      test "${14}" = "https://api.github.com/repos/gh_user/a-concourse-resource/installation" || return 1
-
-      echo '{"id": 56421}'
+      assert_github_app_curl_request GET https://api.github.com/repos/gh_user/a-concourse-resource/installation dummyjwt 2022-11-28 "$@" || return 1
+      mock_github_app_curl_response '{"id": 56421}' 200 "$@"
     }
     test $(get_github_app_install_id "$base_api_url" "$jwt" "$org" "$user" "$repo") = "56421"
     unset curl
@@ -254,18 +224,8 @@ it_gets_github_app_access_token() {
     local install_id="41234"
 
     curl() {
-      test "${5}" = "-s" || return 1
-      test "${6}" = "-X" || return 1
-      test "${7}" = "POST" || return 1
-      test "${8}" = "-H" || return 1
-      test "${9}" = "Accept: application/vnd.github+json" || return 1
-      test "${10}" = "-H" || return 1
-      test "${11}" = "X-GitHub-Api-Version: 2026-03-10" || return 1
-      test "${12}" = "-H" || return 1
-      test "${13}" = "Authorization: Bearer some-jwt" || return 1
-      test "${14}" = "https://api.ourcompany.github.com/app/installations/41234/access_tokens" || return 1
-
-      echo '{"token": "mytoken"}'
+      assert_github_app_curl_request POST https://api.ourcompany.github.com/app/installations/41234/access_tokens some-jwt 2022-11-28 "$@" || return 1
+      mock_github_app_curl_response '{"token": "mytoken"}' 201 "$@"
     }
     test $(get_github_app_access_token "$base_api_url" "$jwt" "$install_id") = "mytoken"
     unset curl
@@ -617,6 +577,167 @@ it_rejects_invalid_api_url_before_github_app_authentication() (
     ! grep -q 'user:password' "$TMPDIR/error"
 )
 
+it_requests_enterprise_installations_with_configured_api_version() (
+    source "$resource_dir/common.sh"
+    local base_api_url="https://github.tools.sap/api/v3"
+    local expected_url
+    curl() {
+      assert_github_app_curl_request GET "$expected_url" mock-jwt 2026-03-10 "$@" || return 1
+      mock_github_app_curl_response '{"id": 123}' 200 "$@"
+    }
+    expected_url="$base_api_url/orgs/org/installation"
+    test "$(get_github_app_install_id "$base_api_url" mock-jwt org '' '' 2026-03-10)" = 123
+    expected_url="$base_api_url/users/user/installation"
+    test "$(get_github_app_install_id "$base_api_url" mock-jwt '' user '' 2026-03-10)" = 123
+    expected_url="$base_api_url/repos/org/repo/installation"
+    test "$(get_github_app_install_id "$base_api_url" mock-jwt '' org repo 2026-03-10)" = 123
+)
+
+it_propagates_github_api_version_to_both_requests() (
+    source "$resource_dir/common.sh"
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    local input expected_api_version=2026-03-10 mock_access_token=ghs_mock-token
+    input=$(jq -n '{source: {
+      uri: "https://github.tools.sap/org/repo.git",
+      github_app_id: "123", github_app_private_key: "mock-key",
+      github_app_org: "org", github_api_version: "2026-03-10"
+    }}')
+    create_github_app_jwt() { echo mock-jwt; }
+    curl() {
+      local url=${!#}
+      case "$url" in
+        https://github.tools.sap/api/v3/orgs/org/installation)
+          assert_github_app_curl_request GET "$url" mock-jwt "$expected_api_version" "$@" || return 1
+          touch "$TMPDIR/install-called"
+          mock_github_app_curl_response '{"id": 123}' 200 "$@" ;;
+        https://github.tools.sap/api/v3/app/installations/123/access_tokens)
+          assert_github_app_curl_request POST "$url" mock-jwt "$expected_api_version" "$@" || return 1
+          touch "$TMPDIR/token-called"
+          mock_github_app_curl_response "{\"token\": \"$mock_access_token\"}" 201 "$@" ;;
+        *) return 1 ;;
+      esac
+    }
+    setup_github_app_credentials "$input"
+    test -e "$TMPDIR/install-called"
+    test -e "$TMPDIR/token-called"
+    test "$(git config --global --get credential.https://github.tools.sap.helper)" = '!f() { echo "username=x-access-token"; echo "password=ghs_mock-token"; }; f'
+    expected_api_version=2022-11-28
+    mock_access_token=ghs_renewed-token
+    input=$(jq 'del(.source.github_api_version)' <<< "$input")
+    setup_github_app_credentials "$input"
+    test "$(git config --global --get credential.https://github.tools.sap.helper)" = '!f() { echo "username=x-access-token"; echo "password=ghs_renewed-token"; }; f'
+    test -z "$(find "$TMPDIR" -maxdepth 1 -name 'git-resource-github-response.*')"
+)
+
+it_rejects_invalid_github_api_versions_before_signing() (
+    source "$resource_dir/common.sh"
+    local version input
+    create_github_app_jwt() { touch "$TMPDIR/signing-called"; echo mock-jwt; }
+    for version in '"not-a-date"' '""' '123' 'false' '[]' '{}' '"2022-11-28\n"' '"2022-11-28\r\nInjected: header"'; do
+      input=$(jq -n --argjson version "$version" '{source: {
+        uri: "https://github.tools.sap/org/repo.git",
+        github_app_id: "123", github_app_private_key: "mock-key",
+        github_app_org: "org", github_api_version: $version
+      }}')
+      if setup_github_app_credentials "$input" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+        return 1
+      fi
+      test ! -e "$TMPDIR/signing-called"
+      test ! -s "$TMPDIR/output"
+      grep -q 'github_api_version must be' "$TMPDIR/error"
+    done
+)
+
+it_rejects_github_app_http_and_transport_failures() (
+    source "$resource_dir/common.sh"
+    local failure mock_http_status mock_curl_status operation
+    curl() {
+      mock_github_app_curl_response '{"id": 123, "token": "secret-token", "message": "secret-response"}' "$mock_http_status" "$@"
+      echo "secret-jwt secret-curl-error" >&2
+      return "$mock_curl_status"
+    }
+    for failure in 401:22 403:22 404:22 410:22 500:22 302:0 000:6 000:7 000:28 000:60; do
+      mock_http_status=${failure%:*}
+      mock_curl_status=${failure#*:}
+      for operation in install token; do
+        if [[ $operation == install ]]; then
+          if get_github_app_install_id https://github.tools.sap/api/v3 secret-jwt org '' '' \
+            > "$TMPDIR/output" 2> "$TMPDIR/error"; then return 1; fi
+        else
+          if get_github_app_access_token https://github.tools.sap/api/v3 secret-jwt 123 \
+            > "$TMPDIR/output" 2> "$TMPDIR/error"; then return 1; fi
+        fi
+        test ! -s "$TMPDIR/output"
+        grep -q "curl exit $mock_curl_status, HTTP $mock_http_status" "$TMPDIR/error"
+        ! grep -q secret "$TMPDIR/error"
+        test -z "$(find "$TMPDIR" -maxdepth 1 -name 'git-resource-github-response.*')"
+      done
+    done
+)
+
+it_rejects_invalid_github_app_response_fields() (
+    source "$resource_dir/common.sh"
+    local mock_response
+    curl() { mock_github_app_curl_response "$mock_response" 200 "$@"; }
+    for mock_response in '' secret-malformed-json '{}' '{"id":null}' '{"id":false}' \
+      '{"id":"123"}' '{"id":0}' '{"id":-1}' '{"id":1.5}' '[]' \
+      '{"id":123} {"id":456}'; do
+      if get_github_app_install_id https://github.tools.sap/api/v3 mock-jwt org '' '' \
+        > "$TMPDIR/output" 2> "$TMPDIR/error"; then return 1; fi
+      test ! -s "$TMPDIR/output"
+      grep -q 'installation response is invalid' "$TMPDIR/error"
+      ! grep -q secret "$TMPDIR/error"
+    done
+    for mock_response in '' secret-malformed-json '{}' '{"token":null}' '{"token":false}' \
+      '{"token":123}' '{"token":""}' '{"token":"secret-token\n"}' '{"token":"secret-token\nextra"}' \
+      '{"token":"secret-$(touch forbidden)"}' '[]' \
+      '{"token":"secret-token"} {"token":"other-token"}'; do
+      if get_github_app_access_token https://github.tools.sap/api/v3 mock-jwt 123 \
+        > "$TMPDIR/output" 2> "$TMPDIR/error"; then return 1; fi
+      test ! -s "$TMPDIR/output"
+      grep -q 'access token response is invalid' "$TMPDIR/error"
+      ! grep -q secret "$TMPDIR/error"
+    done
+)
+
+it_stops_github_app_setup_on_failure_without_installing_credentials() (
+    source "$resource_dir/common.sh"
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    local input stage
+    input=$(jq -n '{source: {
+      uri: "https://github.tools.sap/org/repo.git",
+      github_app_id: "123", github_app_private_key: "secret-key",
+      github_app_org: "org"
+    }}')
+    create_github_app_jwt() {
+      echo mock-jwt
+      [[ $stage != signing ]]
+    }
+    get_github_app_install_id() {
+      touch "$TMPDIR/install-called"
+      echo 123
+      [[ $stage != install ]]
+    }
+    get_github_app_access_token() {
+      touch "$TMPDIR/token-called"
+      echo mock-token
+      [[ $stage != token ]]
+    }
+    for stage in signing install token; do
+      rm -f "$TMPDIR/install-called" "$TMPDIR/token-called"
+      if setup_github_app_credentials "$input" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+        return 1
+      fi
+      test ! -s "$TMPDIR/output"
+      test -z "$(git config --global --get-regexp '^credential\.' || true)"
+      if [[ $stage == signing ]]; then test ! -e "$TMPDIR/install-called"; fi
+      if [[ $stage != token ]]; then test ! -e "$TMPDIR/token-called"; fi
+      ! grep -q secret "$TMPDIR/error"
+    done
+)
+
 run it_has_no_url_in_metadata_when_remote_is_not_configured
 run it_has_no_url_in_metadata_when_remote_is_not_known
 
@@ -648,3 +769,9 @@ run it_honors_github_app_api_url_override
 run it_rejects_invalid_github_app_urls
 run it_sets_enterprise_github_app_credentials_on_git_host
 run it_rejects_invalid_api_url_before_github_app_authentication
+run it_requests_enterprise_installations_with_configured_api_version
+run it_propagates_github_api_version_to_both_requests
+run it_rejects_invalid_github_api_versions_before_signing
+run it_rejects_github_app_http_and_transport_failures
+run it_rejects_invalid_github_app_response_fields
+run it_stops_github_app_setup_on_failure_without_installing_credentials

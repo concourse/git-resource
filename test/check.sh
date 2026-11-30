@@ -4,6 +4,10 @@ set -e
 
 source $(dirname $0)/helpers.sh
 
+it_stops_check_when_github_app_authentication_fails() {
+  assert_github_app_authentication_stops_entrypoint check
+}
+
 check_jq_functionality() {
   # Ensure JQ correctly treats empty input as invalid
   set +e
@@ -1248,3 +1252,4 @@ run it_errors_when_there_are_unknown_keys_in_source
 run it_can_check_tags_on_unmerged_branches
 run it_configures_private_key_user
 run it_skips_private_key_user_configuration
+run it_stops_check_when_github_app_authentication_fails
