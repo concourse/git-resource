@@ -105,13 +105,23 @@ private_key: |
   </tr>
   <tr>
     <td><code>submodule_credentials</code> (Optional)</td>
-    <td>List of credentials for HTTP(s) or SSH auth when pulling git submodules which are not stored in the same git server as the container repository or are protected by a different private key.
+    <td>List of credentials for HTTP(S), GitHub App, or SSH auth when pulling git submodules, including repositories on the same host that need a different App installation or credential.
       <ul>
         <li>http(s) credentials:
           <ul>
             <li><code>host</code> : The host to connect to. Note that <code>host</code> is specified with no protocol extensions.</li>
             <li><code>username</code> : Username for HTTP(S) auth when pulling submodule.</li>
             <li><code>password</code> : Password for HTTP(S) auth when pulling submodule.</li>
+            <li><code>url</code> : Alternatively, a full HTTPS repository URL instead of <code>host</code> to scope the credentials to one repository. Use this for PAT credentials on a host also using GitHub App authentication.</li>
+          </ul>
+        </li>
+        <li>GitHub App credentials:
+          <ul>
+            <li><code>url</code> : Full HTTPS repository URL, including for nested submodules. For a relative submodule URL, configure the absolute URL that Git resolves it to.</li>
+            <li><code>github_app_id</code>, <code>github_app_private_key</code> : App ID and PEM private key.</li>
+            <li><code>github_app_org</code> or <code>github_app_user</code>, with optional <code>github_app_repo</code> : Select the installation as for the main source.</li>
+            <li><code>github_api_url</code> : Optional API base URL; detected independently from the entry's URL, not inherited from the main source.</li>
+            <li><code>github_api_version</code> : Optional API version; inherits the main source's version, or defaults to <code>2022-11-28</code>.</li>
           </ul>
         </li>
         <li>ssh credentials:
@@ -128,6 +138,15 @@ submodule_credentials:
 - host: github.com
   username: git-user
   password: git-password
+  # GitHub App for a different repository/installation on the same host
+- url: https://github.com/other-org/product.git
+  github_app_id: ((product-app.id))
+  github_app_private_key: ((product-app.private-key))
+  github_app_org: other-org
+  # repository-specific PAT on a host that also uses an App
+- url: https://github.com/legacy-org/product.git
+  username: git-user
+  password: ((legacy-product.pat))
   # ssh credentials
 - url: git@github.com:org-name/repo-name.git
   private_key: |
@@ -575,6 +594,53 @@ See [manual Enterprise App testing](docs/github-app-enterprise-testing.md) for
 build commands, a private-repository check/get/put smoke test, and Concourse
 validation steps. The existing SSH/proxy integration suite does not test App
 authentication.
+
+#### Submodules using other Apps
+
+The main source's App token remains available to HTTPS repositories on its host.
+Submodules covered by that installation do not need another App entry, provided
+the installation grants access to every required repository. For a different App
+or installation, configure a repository-specific entry:
+
+```yaml
+source:
+  uri: https://github.example.com/landscape-org/landscape.git
+  github_app_id: ((landscape-app.id))
+  github_app_private_key: ((landscape-app.private-key))
+  github_app_org: landscape-org
+  submodule_credentials:
+  - url: https://github.example.com/product-org/product.git
+    github_app_id: ((product-app.id))
+    github_app_private_key: ((product-app.private-key))
+    github_app_org: product-org
+```
+
+Each App entry obtains its own installation token before Git operations. Its
+credential helper matches the HTTPS host and repository path, overriding the
+main host-wide helper for that repository only. URLs with and without a final
+`.git` suffix are treated as the same repository. Declare nested repositories too
+if they require separate credentials. These helpers apply to commit and tag gets
+and recursive submodule fetches; URL-specific App entries are not SSH keys.
+
+An entry must choose App, username/password, or SSH credentials, not mix methods.
+Incomplete App entries, duplicate repository URLs, and entries overriding the
+main repository URL fail instead of silently using another credential. Failure
+to generate a submodule token stops the resource operation. Existing host-based
+PAT and SSH entries remain supported; when mixing PATs and Apps on one host, use
+HTTPS `url` entries for PATs too so the main App helper cannot take precedence.
+
+Tokens are regenerated for each check/get/put invocation, not refreshed during
+a single long-running operation. Repository-specific helpers from a previous
+invocation are cleared before applying the current submodule configuration.
+The resource also clears its previous main App helper when the main source's
+App configuration is removed, so reused containers can switch back to PAT auth.
+
+To validate on Enterprise Server, use private parent, child, and nested scratch
+repositories with separate App installations. Run a recursive get without PATs,
+confirm all pinned commits are checked out, then repeat with a URL-specific PAT
+for one child. Verify that denying a child App access fails; a successful main
+repository clone alone does not validate submodule authentication. Do not enable
+debug logging or use production credentials during this test.
 
 ## Behavior
 
