@@ -353,7 +353,7 @@ it_sets_credential_helper_for_org_github_app() {
     export -f create_github_app_jwt get_github_app_install_id get_github_app_access_token
     setup_github_app_credentials "${input}"
 
-    test "$(git config get --global credential.https://fakecompany.ghe.com.helper)" = "!f() { echo \"username=x-access-token\"; echo \"password=a-token\"; }; f"
+    assert_git_credentials https://fakecompany.ghe.com/org/repo.git x-access-token a-token
 
     # clean up tests
     unset create_github_app_jwt get_github_app_install_id get_github_app_access_token
@@ -409,7 +409,7 @@ it_sets_credential_helper_for_user_github_app() {
     export -f create_github_app_jwt get_github_app_install_id get_github_app_access_token
     setup_github_app_credentials "${input}"
 
-    test "$(git config get --global credential.https://github.com.helper)" = "!f() { echo \"username=x-access-token\"; echo \"password=a-token2\"; }; f"
+    assert_git_credentials https://github.com/org/repo.git x-access-token a-token2
 
     # clean up tests
     unset create_github_app_jwt get_github_app_install_id get_github_app_access_token
@@ -466,25 +466,35 @@ it_sets_credential_helper_for_repo_github_app() {
     export -f create_github_app_jwt get_github_app_install_id get_github_app_access_token
     setup_github_app_credentials "${input}"
 
-    test "$(git config get --global credential.https://mycompany.ghe.com.helper)" = "!f() { echo \"username=x-access-token\"; echo \"password=a-token3\"; }; f"
+    assert_git_credentials https://mycompany.ghe.com/org/repo.git x-access-token a-token3
 
     # clean up tests
     unset create_github_app_jwt get_github_app_install_id get_github_app_access_token
     git config unset --global credential.https://mycompany.ghe.com.helper
 }
 
+github_app_api_url_for_test() {
+    local source credentials
+    source=$(jq -cn --arg uri "$1" --arg api_url "${2:-}" '{uri: $uri,
+      github_app_id: "1", github_app_private_key: "mock-key", github_app_org: "org",
+      github_api_url: $api_url}')
+    credentials=$(prepare_https_credentials "$source") || return 1
+    jq -r '.github_api_url' <<< "$credentials"
+}
+
 it_resolves_github_app_api_urls() {
-    test "$(get_github_app_api_url https://github.com/org/repo.git)" = "https://api.github.com"
-    test "$(get_github_app_api_url https://company.ghe.com/org/repo.git)" = "https://api.company.ghe.com"
-    test "$(get_github_app_api_url https://github.tools.sap/org/repo.git)" = "https://github.tools.sap/api/v3"
-    test "$(get_github_app_api_url https://github.tools.sap:8443/org/repo.git)" = "https://github.tools.sap:8443/api/v3"
-    test "$(get_github_app_api_url https://GITHUB.COM/org/repo.git)" = "https://api.github.com"
-    test "$(get_github_app_api_url https://notghe.com/org/repo.git)" = "https://notghe.com/api/v3"
+    test "$(github_app_api_url_for_test https://github.com/org/repo.git)" = "https://api.github.com"
+    test "$(github_app_api_url_for_test https://company.ghe.com/org/repo.git)" = "https://api.company.ghe.com"
+    test "$(github_app_api_url_for_test https://github.tools.sap/org/repo.git)" = "https://github.tools.sap/api/v3"
+    test "$(github_app_api_url_for_test https://github.tools.sap:8443/org/repo.git)" = "https://github.tools.sap:8443/api/v3"
+    test "$(github_app_api_url_for_test https://GITHUB.COM/org/repo.git)" = "https://api.github.com"
+    test "$(github_app_api_url_for_test https://GITHUB.COM:443/org/repo.git)" = "https://api.github.com"
+    test "$(github_app_api_url_for_test https://notghe.com/org/repo.git)" = "https://notghe.com/api/v3"
 }
 
 it_honors_github_app_api_url_override() {
-    test "$(get_github_app_api_url https://github.tools.sap/org/repo.git https://api.example.com/custom/api///)" = "https://api.example.com/custom/api"
-    test "$(get_github_app_api_url https://github.com/org/repo.git https://api.example.com)" = "https://api.example.com"
+    test "$(github_app_api_url_for_test https://github.tools.sap/org/repo.git https://api.example.com/custom/api///)" = "https://api.example.com/custom/api"
+    test "$(github_app_api_url_for_test https://github.com/org/repo.git https://api.example.com)" = "https://api.example.com"
 }
 
 it_rejects_invalid_github_app_urls() {
@@ -498,20 +508,20 @@ it_rejects_invalid_github_app_urls() {
       'https://github.tools.sap\\evil/org/repo' \
       'https://github.tools.sap/org\\repo' \
       https://github.tools.sap:invalid/org/repo; do
-      if get_github_app_api_url "$invalid" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+      if github_app_api_url_for_test "$invalid" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
         echo "unexpected success for invalid repository URL" >&2
         return 1
       fi
       test ! -s "$TMPDIR/output"
       test -s "$TMPDIR/error"
-      if get_github_app_api_url https://github.com/org/repo "$invalid" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+      if github_app_api_url_for_test https://github.com/org/repo "$invalid" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
         echo "unexpected success for invalid API URL" >&2
         return 1
       fi
       test ! -s "$TMPDIR/output"
       test -s "$TMPDIR/error"
     done
-    if get_github_app_api_url https://github.tools.sap > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+    if github_app_api_url_for_test https://github.tools.sap > "$TMPDIR/output" 2> "$TMPDIR/error"; then
       return 1
     fi
     test ! -s "$TMPDIR/output"
@@ -546,12 +556,12 @@ it_sets_enterprise_github_app_credentials_on_git_host() (
 
     local expected_api_url="https://github.tools.sap:8443/api/v3"
     setup_github_app_credentials "$input"
-    test "$(git config --global --get credential.https://github.tools.sap:8443.helper)" = '!f() { echo "username=x-access-token"; echo "password=mock-token"; }; f'
+    assert_git_credentials https://github.tools.sap:8443/org/repo.git x-access-token mock-token
 
     expected_api_url="https://api.example.com/custom/api"
     input=$(jq --arg url "$expected_api_url/" '.source.github_api_url = $url' <<< "$input")
     setup_github_app_credentials "$input"
-    test "$(git config --global --get credential.https://github.tools.sap:8443.helper)" = '!f() { echo "username=x-access-token"; echo "password=mock-token"; }; f'
+    assert_git_credentials https://github.tools.sap:8443/org/repo.git x-access-token mock-token
     test -z "$(git config --global --get credential.https://api.example.com.helper || true)"
 )
 
@@ -621,12 +631,12 @@ it_propagates_github_api_version_to_both_requests() (
     setup_github_app_credentials "$input"
     test -e "$TMPDIR/install-called"
     test -e "$TMPDIR/token-called"
-    test "$(git config --global --get credential.https://github.tools.sap.helper)" = '!f() { echo "username=x-access-token"; echo "password=ghs_mock-token"; }; f'
+    assert_git_credentials https://github.tools.sap/org/repo.git x-access-token ghs_mock-token
     expected_api_version=2022-11-28
     mock_access_token=ghs_renewed-token
     input=$(jq 'del(.source.github_api_version)' <<< "$input")
     setup_github_app_credentials "$input"
-    test "$(git config --global --get credential.https://github.tools.sap.helper)" = '!f() { echo "username=x-access-token"; echo "password=ghs_renewed-token"; }; f'
+    assert_git_credentials https://github.tools.sap/org/repo.git x-access-token ghs_renewed-token
     test -z "$(find "$TMPDIR" -maxdepth 1 -name 'git-resource-github-response.*')"
 )
 

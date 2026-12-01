@@ -1,5 +1,6 @@
 export TMPDIR=${TMPDIR:-/tmp}
 export GIT_CRYPT_KEY_PATH=~/git-crypt.key
+GITHUB_API_VERSION_DEFAULT=2022-11-28
 
 load_pubkey() {
   local private_key_path=$TMPDIR/git-resource-private-key
@@ -344,10 +345,7 @@ github_app_api_request() {
   local jwt=$3
   local api_version=$4
 
-  if [[ ! $api_version =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-    echo "github_api_version must be a date in YYYY-MM-DD format" >&2
-    return 1
-  fi
+  validate_github_api_version "$api_version" || return 1
 
   local response_file
   response_file=$(mktemp "$TMPDIR/git-resource-github-response.XXXXXX") || return 1
@@ -387,7 +385,7 @@ get_github_app_install_id() {
   local org=$3
   local user=$4
   local repo=$5
-  local api_version=${6:-2022-11-28}
+  local api_version=${6:-$GITHUB_API_VERSION_DEFAULT}
   local install_url=""
 
   if [ -n "$user" ] && [ -z "$repo" ]; then
@@ -418,7 +416,7 @@ get_github_app_access_token() {
   local base_api_url=$1
   local jwt=$2
   local install_id=$3
-  local api_version=${4:-2022-11-28}
+  local api_version=${4:-$GITHUB_API_VERSION_DEFAULT}
 
   local access_token_resp
   access_token_resp=$(github_app_api_request POST "${base_api_url}/app/installations/${install_id}/access_tokens" "$jwt" "$api_version") || return 1
@@ -432,39 +430,42 @@ get_github_app_access_token() {
   echo "$access_token"
 }
 
-get_github_app_host() {
+parse_https_url() {
   local url=$1
+  local kind=${2:-repository}
   local authority_pattern='[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]+)?'
   local url_pattern="^https://(${authority_pattern})(/[^?#[:space:]\\\\]*)?$"
 
   if [[ ! $url =~ $url_pattern ]]; then
-    echo "github app authentication requires an HTTPS URL with a hostname and no embedded credentials, query, or fragment" >&2
+    echo "authentication requires an HTTPS URL with a hostname and no embedded credentials, query, or fragment" >&2
     return 1
   fi
 
-  printf '%s\n' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]'
+  local host path=""
+  host=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+  host=${host%:443}
+  [[ $url != https://*/* ]] || path=${url#https://*/}
+  while [[ $path == */ ]]; do path=${path%/}; done
+  if [[ $kind == repository && -z ${path%.git} ]]; then
+    echo "HTTPS credentials require a nonempty repository path" >&2
+    return 1
+  fi
+  jq -cn --arg host "$host" --arg path "$path" \
+    '{host: $host, url: ("https://" + $host + (if $path == "" then "" else "/" + $path end)),
+      credential_url: ("https://" + $host + "/" + ($path | rtrimstr(".git")))}'
 }
 
-get_github_app_api_url() {
-  local uri=$1
+resolve_github_app_api_url() {
+  local endpoint=$1
   local override=${2:-}
-  local host
-  host=$(get_github_app_host "$uri") || return 1
-
-  if [[ ! $uri =~ ^https://[^/]+/.+ ]]; then
-    echo "github app authentication requires a repository path in source.uri" >&2
-    return 1
-  fi
-
   if [ -n "$override" ]; then
-    get_github_app_host "$override" > /dev/null || return 1
-    while [[ $override == */ ]]; do
-      override=${override%/}
-    done
-    printf '%s\n' "$override"
+    local api_endpoint
+    api_endpoint=$(parse_https_url "$override" api) || return 1
+    jq -r '.url' <<< "$api_endpoint"
     return
   fi
-
+  local host
+  host=$(jq -r '.host' <<< "$endpoint")
   case ${host%%:*} in
     github.com | *.ghe.com)
       printf 'https://api.%s\n' "$host" ;;
@@ -473,54 +474,127 @@ get_github_app_api_url() {
   esac
 }
 
-get_github_app_credential_url() {
-  local uri=$1
-  local host
-  host=$(get_github_app_host "$uri") || return 1
-  get_github_app_api_url "$uri" > /dev/null || return 1
-  host=${host%:443}
-  local path=${uri#https://*/}
-  while [[ $path == */ ]]; do path=${path%/}; done
-  path=${path%.git}
-  if [ -z "$path" ]; then
-    echo "HTTPS credentials require a nonempty repository path" >&2
+validate_github_api_version() {
+  if [[ ! $1 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    echo "github_api_version must be a date in YYYY-MM-DD format" >&2
     return 1
   fi
-  printf 'https://%s/%s\n' "$host" "$path"
 }
 
-set_repository_credentials() {
-  local uri=$1 username=$2 password=$3
-  local url
-  url=$(get_github_app_credential_url "$uri") || return 1
-  if [[ $username == *$'\n'* || $password == *$'\n'* || $username == *$'\r'* || $password == *$'\r'* ]]; then
-    echo "repository credentials must not contain line breaks" >&2
+prepare_https_credentials() {
+  local source=$1 scope=${2:-repository}
+  local is_app
+  is_app=$(jq -r 'any(keys[]; startswith("github_app_"))' <<< "$source")
+  if [[ $is_app == true ]]; then
+    if ! jq -e '
+      (.github_app_id | (type == "string" or type == "number") and tostring != "") and
+      (.github_app_private_key | type == "string" and length > 0) and
+      (((.github_app_org // "") | type == "string" and length > 0) or
+       ((.github_app_user // "") | type == "string" and length > 0))' \
+      <<< "$source" > /dev/null 2>&1; then
+      echo "GitHub App credentials require an App ID, PEM key, and organization or user" >&2
+      return 1
+    fi
+    if [[ $scope == repository ]] && ! jq -e '
+      [(.username // ""), (.password // ""), (.private_key // "")] | all(.[]; . == "")' \
+      <<< "$source" > /dev/null; then
+      echo "do not mix App and PAT/SSH credentials in one submodule entry" >&2
+      return 1
+    fi
+  elif ! jq -e '
+    (.username | type == "string" and length > 0) and
+    (.password | type == "string" and length > 0) and
+    ((.private_key // "") == "") and
+    ([.username, .password] | all(.[]; test("[\\r\\n]") | not))' \
+    <<< "$source" > /dev/null 2>&1; then
+    echo "HTTPS credentials require a username and password without line breaks; do not mix HTTPS and SSH credentials" >&2
     return 1
   fi
+
+  local endpoint
+  endpoint=$(parse_https_url "$(jq -r '.uri // empty' <<< "$source")") || return 1
+  source=$(jq -c --argjson endpoint "$endpoint" --argjson is_app "$is_app" \
+    '. + $endpoint + {is_app: $is_app}' <<< "$source")
+  if [[ $is_app == true ]]; then
+    local api_url api_version
+    api_url=$(resolve_github_app_api_url "$endpoint" "$(jq -r '.github_api_url // empty' <<< "$source")") || return 1
+    api_version=$(jq -er --arg default "$GITHUB_API_VERSION_DEFAULT" \
+      '.github_api_version | if . == null then $default else . end | select(type == "string" and length == 10)' \
+      <<< "$source" 2>/dev/null) || api_version=""
+    validate_github_api_version "$api_version" || return 1
+    source=$(jq -c --arg url "$api_url" --arg version "$api_version" \
+      '. + {github_api_url: $url, github_api_version: $version}' <<< "$source")
+  fi
+  printf '%s\n' "$source"
+}
+
+issue_github_app_credentials() {
+  local credentials=$1
+  local app_id private_key org user repo api_url api_version
+  app_id=$(jq -r '.github_app_id' <<< "$credentials")
+  private_key=$(jq -r '.github_app_private_key' <<< "$credentials")
+  org=$(jq -r '.github_app_org // empty' <<< "$credentials")
+  user=$(jq -r '.github_app_user // empty' <<< "$credentials")
+  repo=$(jq -r '.github_app_repo // empty' <<< "$credentials")
+  api_url=$(jq -r '.github_api_url' <<< "$credentials")
+  api_version=$(jq -r '.github_api_version' <<< "$credentials")
+  local now jwt install_id token
+  now=$(date +%s)
+  jwt=$(create_github_app_jwt "$app_id" "$private_key" "$((now - 60))" "$((now + 600))") || return 1
+  [[ -n $jwt ]] || { echo "failed to create github app jwt" >&2; return 1; }
+  install_id=$(get_github_app_install_id "$api_url" "$jwt" "$org" "$user" "$repo" "$api_version") || return 1
+  [[ -n $install_id ]] || { echo "failed to get github app installation id" >&2; return 1; }
+  token=$(get_github_app_access_token "$api_url" "$jwt" "$install_id" "$api_version") || return 1
+  [[ -n $token ]] || { echo "failed to get github app access token" >&2; return 1; }
+  jq -c --arg token "$token" '. + {username: "x-access-token", password: $token}' <<< "$credentials"
+}
+
+clear_https_credentials() {
+  local file=$1 scope=$2 url
+  [[ -f $file ]] || return 0
+  while IFS= read -r url; do
+    git config --global --unset-all "credential.${url}.helper" || true
+    if [[ $scope == repository ]]; then
+      git config --global --unset-all "credential.${url}.useHttpPath" || true
+    fi
+  done < "$file"
+  rm -f "$file"
+}
+
+set_https_credentials() {
+  local credentials=$1 scope=$2
+  local username password url file
+  username=$(jq -r '.username' <<< "$credentials")
+  password=$(jq -r '.password' <<< "$credentials")
   local username_line="username=$username" password_line="password=$password"
   username_line=${username_line//\'/\'\\\'\'}
   password_line=${password_line//\'/\'\\\'\'}
   local helper="!f() { printf '%s\\n' '$username_line' '$password_line'; }; f"
-  local credential_url
-  for credential_url in "$url" "$url.git"; do
+  local urls
+  if [[ $scope == repository ]]; then
+    url=$(jq -r '.credential_url' <<< "$credentials")
+    urls=("$url" "$url.git")
+    file="$HOME/.git-resource-submodule-credential-urls"
+  else
+    urls=("https://$(jq -r '.host' <<< "$credentials")")
+    file="$HOME/.git-resource-github-app-host"
+  fi
+  [[ -f $file ]] || (umask 077; : > "$file")
+  for url in "${urls[@]}"; do
     # Reset broader helpers so the parent installation cannot win first.
-    git config --global --replace-all "credential.${credential_url}.helper" ""
-    git config --global --add "credential.${credential_url}.helper" "$helper"
-    git config --global "credential.${credential_url}.useHttpPath" true
+    if [[ $scope == repository ]]; then
+      git config --global --replace-all "credential.${url}.helper" "" || return 1
+      git config --global "credential.${url}.useHttpPath" true || return 1
+      git config --global --add "credential.${url}.helper" "$helper" || return 1
+    else
+      git config --global "credential.${url}.helper" "$helper" || return 1
+    fi
+    printf '%s\n' "$url" >> "$file"
   done
 }
 
 setup_submodule_https_credentials() {
-  local configured_urls="$HOME/.git-resource-submodule-credential-urls"
-  local url
-  if [ -f "$configured_urls" ]; then
-    while IFS= read -r url; do
-      git config --global --unset-all "credential.${url}.helper" || true
-      git config --global --unset-all "credential.${url}.useHttpPath" || true
-    done < "$configured_urls"
-    rm -f "$configured_urls"
-  fi
-
+  clear_https_credentials "$HOME/.git-resource-submodule-credential-urls" repository
   local credential_sources
   credential_sources=$(jq -ce '
     .source as $source |
@@ -536,135 +610,45 @@ setup_submodule_https_credentials() {
   }
   [[ $credential_sources != '[]' ]] || return 0
 
-  local credential_source is_app urls="" main_url=""
+  local source credentials endpoint url urls="" main_url="" prepared=""
   local main_uri
   main_uri=$(jq -r '.source.uri // empty' <<< "$1")
   if [[ $main_uri == https://* ]]; then
-    main_url=$(get_github_app_credential_url "$main_uri") || return 1
+    endpoint=$(parse_https_url "$main_uri") || return 1
+    main_url=$(jq -r '.credential_url' <<< "$endpoint")
   fi
 
-  while IFS= read -r credential_source; do
-    is_app=$(jq -r '.source | any(keys[]; startswith("github_app_"))' <<< "$credential_source")
-    if [[ $is_app == true ]] && ! jq -e '.source |
-      (.uri | type == "string" and length > 0) and
-      (.github_app_id | (type == "string" or type == "number") and tostring != "") and
-      (.github_app_private_key | type == "string" and length > 0) and
-      (((.github_app_org // "") | type == "string" and length > 0) or
-       ((.github_app_user // "") | type == "string" and length > 0)) and
-      ((.username // "") == "") and ((.password // "") == "") and
-      ((.private_key // "") == "")' <<< "$credential_source" > /dev/null 2>&1; then
-      echo "GitHub App submodule credentials require an HTTPS url, App ID, PEM key, and organization or user; do not mix App and PAT/SSH credentials in one entry" >&2
-      return 1
-    fi
-    if [[ $is_app == false ]] && ! jq -e '.source |
-      (.username | type == "string" and length > 0) and
-      (.password | type == "string" and length > 0) and
-      ((.private_key // "") == "") and
-      ([.username, .password] | all(.[]; test("[\\r\\n]") | not))' \
-      <<< "$credential_source" > /dev/null 2>&1; then
-      echo "HTTPS submodule credentials require a username and password without line breaks; do not mix HTTPS and SSH credentials in one entry" >&2
-      return 1
-    fi
-    local uri api_url
-    uri=$(jq -r '.source.uri' <<< "$credential_source")
-    api_url=$(jq -r '.source.github_api_url // empty' <<< "$credential_source")
-    get_github_app_api_url "$uri" "$api_url" > /dev/null || return 1
-    if [[ $is_app == true ]] && ! jq -e '.source.github_api_version | if . == null then "2022-11-28" else . end |
-      select(type == "string") | select(test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z"))' \
-      <<< "$credential_source" > /dev/null 2>&1; then
-      echo "github_api_version must be a date in YYYY-MM-DD format" >&2
-      return 1
-    fi
-    url=$(get_github_app_credential_url "$uri") || return 1
+  while IFS= read -r source; do
+    credentials=$(prepare_https_credentials "$source") || return 1
+    url=$(jq -r '.credential_url' <<< "$credentials")
     if [[ $url == "$main_url" ]] || grep -Fxq -- "$url" <<< "$urls"; then
       echo "duplicate or conflicting HTTPS repository URL in submodule_credentials" >&2
       return 1
     fi
     urls+="$url"$'\n'
-  done < <(jq -c '.[]' <<< "$credential_sources")
+    prepared+="$credentials"$'\n'
+  done < <(jq -c '.[].source' <<< "$credential_sources")
 
-  (umask 077; : > "$configured_urls")
-  while IFS= read -r credential_source; do
-    is_app=$(jq -r '.source | any(keys[]; startswith("github_app_"))' <<< "$credential_source")
-    local uri
-    uri=$(jq -r '.source.uri' <<< "$credential_source")
-    if [[ $is_app == true ]]; then
-      setup_github_app_credentials "$credential_source" repository || return 1
-    else
-      set_repository_credentials "$uri" "$(jq -r '.source.username' <<< "$credential_source")" \
-        "$(jq -r '.source.password' <<< "$credential_source")" || return 1
+  while IFS= read -r credentials; do
+    [[ -n $credentials ]] || continue
+    if [[ $(jq -r '.is_app' <<< "$credentials") == true ]]; then
+      credentials=$(issue_github_app_credentials "$credentials") || return 1
     fi
-    url=$(get_github_app_credential_url "$uri") || return 1
-    printf '%s\n%s.git\n' "$url" "$url" >> "$configured_urls"
-  done < <(jq -c '.[]' <<< "$credential_sources")
+    set_https_credentials "$credentials" repository || return 1
+  done <<< "$prepared"
 }
 
 setup_github_app_credentials() {
-  local scope=${2:-host}
-  local configured_host="$HOME/.git-resource-github-app-host"
-  if [[ $scope == host && -f "$configured_host" ]]; then
-    local previous_host
-    previous_host=$(cat "$configured_host")
-    git config --global --unset-all "credential.${previous_host}.helper" || true
-    rm -f "$configured_host"
+  clear_https_credentials "$HOME/.git-resource-github-app-host" host
+  local source credentials
+  source=$(jq -c '.source' <<< "$1")
+  if ! jq -e '
+    [.uri, .github_app_id, .github_app_private_key,
+      (if (.github_app_org // "") != "" then .github_app_org else .github_app_user end)] |
+    all(.[]; . != null and . != "")' <<< "$source" > /dev/null; then
+    return 0
   fi
-  local uri=$(jq -r '.source.uri // empty' <<< "$1")
-  local app_id=$(jq -r '.source.github_app_id // empty' <<< "$1")
-  local private_key=$(jq -r '.source.github_app_private_key // empty' <<< "$1")
-  local org=$(jq -r '.source.github_app_org // empty' <<< "$1")
-  local user=$(jq -r '.source.github_app_user // empty' <<< "$1")
-  local repo=$(jq -r '.source.github_app_repo // empty' <<< "$1")
-  local api_url=$(jq -r '.source.github_api_url // empty' <<< "$1")
-
-  if [[ ! ( -n "${uri}" && -n "${app_id}" && -n "${private_key}" && ( -n "${org}" || -n "${user}" )) ]]; then
-    return
-  fi
-
-  local api_version
-  api_version=$(jq -er '.source.github_api_version | if . == null then "2022-11-28" else . end |
-    select(type == "string") | select(test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z"))' <<< "$1" 2>/dev/null) || {
-    echo "github_api_version must be a date in YYYY-MM-DD format" >&2
-    return 1
-  }
-
-  local host
-  host=$(get_github_app_host "$uri") || return 1
-  local base_api_url
-  base_api_url=$(get_github_app_api_url "$uri" "$api_url") || return 1
-
-  local now=$(date +%s)
-  local iat=$((${now} - 60))  # Issues 60 seconds in the past
-  local exp=$((${now} + 600)) # Expires 10 minutes in the future
-
-  local jwt
-  jwt=$(create_github_app_jwt "$app_id" "$private_key" "$iat" "$exp") || {
-    echo "failed to create github app jwt" >&2
-    return 1
-  }
-  if [[ -z "$jwt" ]]; then
-    echo "failed to create github app jwt" >&2
-    return 1
-  fi
-
-  local install_id
-  install_id=$(get_github_app_install_id "$base_api_url" "$jwt" "$org" "$user" "$repo" "$api_version") || return 1
-  if [[ -z "$install_id" ]]; then
-    echo "failed to get github app installation id" >&2
-    return 1
-  fi
-
-  local access_token
-  access_token=$(get_github_app_access_token "$base_api_url" "$jwt" "$install_id" "$api_version") || return 1
-  if [[ -z "$access_token" ]]; then
-    echo "failed to get github app access token" >&2
-    return 1
-  fi
-
-  local helper="!f() { echo \"username=x-access-token\"; echo \"password=${access_token}\"; }; f"
-  if [[ $scope == repository ]]; then
-    set_repository_credentials "$uri" x-access-token "$access_token"
-  else
-    git config --global "credential.https://${host}.helper" "$helper"
-    (umask 077; printf 'https://%s\n' "$host" > "$configured_host")
-  fi
+  credentials=$(prepare_https_credentials "$source" host) || return 1
+  credentials=$(issue_github_app_credentials "$credentials") || return 1
+  set_https_credentials "$credentials" host
 }

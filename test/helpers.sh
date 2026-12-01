@@ -1715,6 +1715,13 @@ assert_github_app_curl_request() {
     done
 }
 
+assert_git_credentials() {
+    local credentials
+    credentials=$(printf 'url=%s\n\n' "$1" | GIT_TERMINAL_PROMPT=0 git credential fill) || return 1
+    test "$(sed -n 's/^username=//p' <<< "$credentials")" = "$2" || return 1
+    test "$(sed -n 's/^password=//p' <<< "$credentials")" = "$3"
+}
+
 mock_github_app_curl_response() {
     local body=$1 status=$2
     shift 2

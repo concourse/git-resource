@@ -85,7 +85,7 @@ private_key: |
   </tr>
   <tr>
     <td><code>github_api_url</code> (Optional)</td>
-    <td>GitHub REST API base URL for GitHub App authentication. Defaults to <code>https://api.github.com</code> for GitHub.com, <code>https://api.HOST</code> for Enterprise Cloud hosts ending in <code>.ghe.com</code>, and <code>https://HOST/api/v3</code> for other hosts (Enterprise Server). Ports are preserved. An explicit HTTPS URL overrides detection; trailing slashes are removed. Embedded credentials, query strings, and fragments are not supported.</td>
+    <td>GitHub REST API base URL for GitHub App authentication. Defaults to <code>https://api.github.com</code> for GitHub.com, <code>https://api.HOST</code> for Enterprise Cloud hosts ending in <code>.ghe.com</code>, and <code>https://HOST/api/v3</code> for other hosts (Enterprise Server). Non-default ports are preserved; HTTPS port <code>443</code> is normalized away. An explicit HTTPS URL overrides detection; trailing slashes are removed. Embedded credentials, query strings, and fragments are not supported.</td>
   </tr>
   <tr>
     <td><code>github_api_version</code> (Optional)</td>
@@ -1156,6 +1156,13 @@ Run the tests with the following command:
 ```sh
 docker build -t git-resource --target tests .
 ```
+
+The normal suite includes a local GitHub App integration fixture for real HTTPS
+recursive clones with multiple installations and mixed PAT/App credentials. It
+needs no external GitHub credentials or repositories. The Docker test stage
+installs `openssh-keygen`, Python (the HTTPS fixture server), and
+`git-daemon` (Git's HTTP backend). These dependencies are not added to the
+production resource image.
 
 #### Note about the integration tests
 
