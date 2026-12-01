@@ -6,6 +6,7 @@ source $(dirname $0)/helpers.sh
 
 it_stops_check_when_github_app_authentication_fails() {
   assert_github_app_authentication_stops_entrypoint check
+  assert_github_app_authentication_stops_entrypoint check incomplete
 }
 
 check_jq_functionality() {

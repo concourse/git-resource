@@ -6,6 +6,7 @@ source $(dirname $0)/helpers.sh
 
 it_stops_put_when_github_app_authentication_fails() {
   assert_github_app_authentication_stops_entrypoint out
+  assert_github_app_authentication_stops_entrypoint out incomplete
 }
 
 it_can_put_to_url() {

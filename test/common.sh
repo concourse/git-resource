@@ -261,7 +261,24 @@ it_has_no_credential_helper_when_github_app_not_configured() {
       test -z "$(git config get --global credential.https://github.com.helper || true)"
 }
 
-it_has_no_credential_helper_when_github_app_missing_private_key() {
+it_preserves_pat_auth_when_all_app_settings_are_empty() (
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    local input
+    input=$(jq -n '{source: {
+      uri: "https://github.example.com/org/repo.git",
+      username: "pat-user", password: "pat-token",
+      github_app_id: "", github_app_private_key: null, github_app_org: ""
+    }}')
+    setup_github_app_credentials "$input"
+    configure_credentials "$input"
+    grep -q '^default login pat-user password pat-token$' "$HOME/.netrc"
+    if git config --global --get-regexp '^credential\.'; then
+      return 1
+    fi
+)
+
+it_errors_when_github_app_missing_private_key() {
       local input="{
           \"source\": {
               \"uri\": \"https://github.com/some-user/some-repo\",
@@ -271,12 +288,16 @@ it_has_no_credential_helper_when_github_app_missing_private_key() {
           }
       }"
 
-      setup_github_app_credentials "${input}"
+       if setup_github_app_credentials "${input}" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+         return 1
+       fi
+       test ! -s "$TMPDIR/output"
+       grep -q 'GitHub App credentials require' "$TMPDIR/error"
 
       test -z "$(git config get --global credential.https://github.com.helper || true)"
 }
 
-it_has_no_credential_helper_when_github_app_missing_app_id() {
+it_errors_when_github_app_missing_app_id() {
       local input="{
           \"source\": {
               \"uri\": \"https://github.com/some-user/some-repo\",
@@ -285,12 +306,16 @@ it_has_no_credential_helper_when_github_app_missing_app_id() {
           }
       }"
 
-      setup_github_app_credentials "${input}"
+       if setup_github_app_credentials "${input}" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+         return 1
+       fi
+       test ! -s "$TMPDIR/output"
+       grep -q 'GitHub App credentials require' "$TMPDIR/error"
 
       test -z "$(git config get --global credential.https://github.com.helper || true)"
 }
 
-it_has_no_credential_helper_when_github_app_missing_target() {
+it_errors_when_github_app_missing_target() {
       local input="{
           \"source\": {
               \"uri\": \"https://github.com/some-user/some-repo\",
@@ -299,7 +324,11 @@ it_has_no_credential_helper_when_github_app_missing_target() {
           }
       }"
 
-      setup_github_app_credentials "${input}"
+       if setup_github_app_credentials "${input}" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+         return 1
+       fi
+       test ! -s "$TMPDIR/output"
+       grep -q 'GitHub App credentials require' "$TMPDIR/error"
 
       test -z "$(git config get --global credential.https://github.com.helper || true)"
 }
@@ -768,9 +797,10 @@ run it_gets_github_app_install_id_when_user_repo_set
 run it_gets_github_app_access_token
 run it_fails_when_github_app_has_invalid_private_key
 run it_has_no_credential_helper_when_github_app_not_configured
-run it_has_no_credential_helper_when_github_app_missing_private_key
-run it_has_no_credential_helper_when_github_app_missing_app_id
-run it_has_no_credential_helper_when_github_app_missing_target
+run it_preserves_pat_auth_when_all_app_settings_are_empty
+run it_errors_when_github_app_missing_private_key
+run it_errors_when_github_app_missing_app_id
+run it_errors_when_github_app_missing_target
 run it_sets_credential_helper_for_org_github_app
 run it_sets_credential_helper_for_user_github_app
 run it_sets_credential_helper_for_repo_github_app

@@ -1731,6 +1731,7 @@ mock_github_app_curl_response() {
 
 assert_github_app_authentication_stops_entrypoint() (
     local entrypoint=$1
+    local failure=${2:-api}
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
     local input
@@ -1744,6 +1745,11 @@ assert_github_app_authentication_stops_entrypoint() (
     }, version: {ref: "mock-ref"}, params: {repository: "repo"}}')
     [[ $entrypoint != check ]] || input=$(jq 'del(.params, .version)' <<< "$input")
     [[ $entrypoint != in ]] || input=$(jq 'del(.params)' <<< "$input")
+    if [[ $failure == incomplete ]]; then
+      input=$(jq 'del(.source.github_app_private_key) |
+        .source.username = "pat-user" | .source.password = "secret-pat"' <<< "$input")
+    fi
+    rm -f "$TMPDIR/api-called" "$TMPDIR/git-operation-called"
 
     curl() {
       touch "$TMPDIR/api-called"
@@ -1766,10 +1772,16 @@ assert_github_app_authentication_stops_entrypoint() (
       echo "entrypoint should fail on App authentication failure" >&2
       return 1
     fi
-    test -e "$TMPDIR/api-called"
+    if [[ $failure == incomplete ]]; then
+      test ! -e "$TMPDIR/api-called"
+      grep -q 'GitHub App credentials require' "$TMPDIR/error"
+      test ! -e "$HOME/.netrc"
+    else
+      test -e "$TMPDIR/api-called"
+      grep -q 'HTTP 401' "$TMPDIR/error"
+    fi
     test ! -e "$TMPDIR/git-operation-called"
     test ! -s "$TMPDIR/output"
-    grep -q 'HTTP 401' "$TMPDIR/error"
     ! grep -q 'secret-' "$TMPDIR/error"
     test -z "$(command git config --global --get-regexp '^credential\.' || true)"
 )

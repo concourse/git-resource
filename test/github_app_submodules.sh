@@ -80,6 +80,74 @@ it_removes_old_submodule_app_helpers_on_reconfiguration() (
   fi
 )
 
+it_allows_cleanup_of_already_missing_settings() (
+  export HOME="$TMPDIR/home"
+  mkdir -p "$HOME"
+  local scope marker="$HOME/managed-credentials"
+  for scope in host repository; do
+    printf 'https://github.example.com/org/repo\n' > "$marker"
+    clear_https_credentials "$marker" "$scope"
+    test ! -e "$marker"
+  done
+)
+
+it_preserves_tracking_files_when_git_config_cleanup_fails() (
+  export HOME="$TMPDIR/home"
+  mkdir -p "$HOME"
+  printf '[invalid config\n' > "$HOME/.gitconfig"
+  local scope marker
+  for scope in host repository; do
+    if [[ $scope == host ]]; then
+      marker="$HOME/.git-resource-github-app-host"
+    else
+      marker="$HOME/.git-resource-submodule-credential-urls"
+    fi
+    printf 'https://github.example.com/org/repo\n' > "$marker"
+    if clear_https_credentials "$marker" "$scope" > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+      return 1
+    fi
+    test -s "$marker"
+    test ! -s "$TMPDIR/output"
+    test -s "$TMPDIR/error"
+    if [[ $scope == host ]]; then
+      if setup_github_app_credentials '{"source": {}}' > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+        return 1
+      fi
+    else
+      if setup_submodule_https_credentials '{"source": {}}' > "$TMPDIR/output" 2> "$TMPDIR/error"; then
+        return 1
+      fi
+    fi
+    test -s "$marker"
+  done
+)
+
+it_can_retry_cleanup_after_a_partial_failure() (
+  export HOME="$TMPDIR/home"
+  mkdir -p "$HOME"
+  local url=https://github.example.com/org/repo marker="$HOME/managed-credentials"
+  git config --global "credential.$url.helper" mock-helper
+  git config --global "credential.$url.useHttpPath" true
+  printf '%s\n' "$url" > "$marker"
+  git() {
+    if [[ ${!#} == *.useHttpPath ]]; then
+      return 2
+    fi
+    command git "$@"
+  }
+  local status=0
+  clear_https_credentials "$marker" repository || status=$?
+  test "$status" = 2
+  test -s "$marker"
+  test "$(command git config --global --get "credential.$url.useHttpPath")" = true
+  unset -f git
+  clear_https_credentials "$marker" repository
+  test ! -e "$marker"
+  if git config --global --get "credential.$url.useHttpPath"; then
+    return 1
+  fi
+)
+
 it_supports_user_installations_and_submodule_api_overrides() (
   export HOME="$TMPDIR/home"
   mkdir -p "$HOME"
@@ -280,6 +348,9 @@ it_clones_private_recursive_submodules_with_multiple_apps() (
 
 run it_selects_submodule_apps_by_repository_and_host
 run it_removes_old_submodule_app_helpers_on_reconfiguration
+run it_allows_cleanup_of_already_missing_settings
+run it_preserves_tracking_files_when_git_config_cleanup_fails
+run it_can_retry_cleanup_after_a_partial_failure
 run it_supports_user_installations_and_submodule_api_overrides
 run it_preserves_pat_and_ssh_credentials_alongside_submodule_apps
 run it_rejects_invalid_submodule_app_configuration_before_signing

@@ -578,6 +578,12 @@ Do not enable `debug: true` when using App credentials: shell tracing can expose
 private keys and tokens. Each resource invocation generates an installation
 token; tokens are not refreshed within a long-running invocation.
 
+If any `github_app_*` setting has a nonempty value, the main source must provide
+the complete App configuration. Missing App ID, PEM key, or organization/user
+selection fails the operation rather than falling back to PAT credentials. When
+all App settings are absent, empty, or null, existing PAT/SSH authentication is
+unchanged. Submodule App entries always require complete configuration.
+
 The API version defaults to `2022-11-28`; set `github_api_version` if your instance
 requires another supported version. GitHub Enterprise Server release versions and
 REST API versions are different: check the instance's supported API versions.
@@ -634,6 +640,8 @@ a single long-running operation. Repository-specific helpers from a previous
 invocation are cleared before applying the current submodule configuration.
 The resource also clears its previous main App helper when the main source's
 App configuration is removed, so reused containers can switch back to PAT auth.
+Cleanup tolerates already-missing Git settings but fails on unexpected Git
+configuration errors, retaining its tracking file so cleanup can be retried.
 
 To validate on Enterprise Server, use private parent, child, and nested scratch
 repositories with separate App installations. Run a recursive get without PATs,

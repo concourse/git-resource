@@ -550,14 +550,21 @@ issue_github_app_credentials() {
 }
 
 clear_https_credentials() {
-  local file=$1 scope=$2 url
+  local file=$1 scope=$2 url property status
+  local properties=(helper)
+  [[ $scope != repository ]] || properties+=(useHttpPath)
   [[ -f $file ]] || return 0
   while IFS= read -r url; do
-    git config --global --unset-all "credential.${url}.helper" || true
-    if [[ $scope == repository ]]; then
-      git config --global --unset-all "credential.${url}.useHttpPath" || true
-    fi
-  done < "$file"
+    for property in "${properties[@]}"; do
+      if git config --global --unset-all "credential.${url}.${property}"; then
+        continue
+      else
+        status=$?
+        # Exit 5 means there is no matching setting to remove.
+        [[ $status == 5 ]] || return "$status"
+      fi
+    done
+  done < "$file" || return 1
   rm -f "$file"
 }
 
@@ -594,7 +601,7 @@ set_https_credentials() {
 }
 
 setup_submodule_https_credentials() {
-  clear_https_credentials "$HOME/.git-resource-submodule-credential-urls" repository
+  clear_https_credentials "$HOME/.git-resource-submodule-credential-urls" repository || return 1
   local credential_sources
   credential_sources=$(jq -ce '
     .source as $source |
@@ -639,13 +646,12 @@ setup_submodule_https_credentials() {
 }
 
 setup_github_app_credentials() {
-  clear_https_credentials "$HOME/.git-resource-github-app-host" host
+  clear_https_credentials "$HOME/.git-resource-github-app-host" host || return 1
   local source credentials
-  source=$(jq -c '.source' <<< "$1")
+  source=$(jq -c '.source // {}' <<< "$1") || return 1
   if ! jq -e '
-    [.uri, .github_app_id, .github_app_private_key,
-      (if (.github_app_org // "") != "" then .github_app_org else .github_app_user end)] |
-    all(.[]; . != null and . != "")' <<< "$source" > /dev/null; then
+    to_entries | any(.[]; (.key | startswith("github_app_")) and .value != null and .value != "")' \
+    <<< "$source" > /dev/null; then
     return 0
   fi
   credentials=$(prepare_https_credentials "$source" host) || return 1

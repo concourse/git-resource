@@ -6,6 +6,7 @@ source $(dirname $0)/helpers.sh
 
 it_stops_get_when_github_app_authentication_fails() {
   assert_github_app_authentication_stops_entrypoint in
+  assert_github_app_authentication_stops_entrypoint in incomplete
 }
 
 it_can_get_from_url() {
