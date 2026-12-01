@@ -80,7 +80,7 @@ if [ "$submodules" != "none" ]; then
     fi
 
     # check for ssh submodule_credentials
-    submodule_cred=$(jq --arg submodule_url "${submodule_url}" '.source.submodule_credentials // [] | [.[] | select(.url==$submodule_url)] | first // empty' <<< "${payload}")
+    submodule_cred=$(jq --arg submodule_url "${submodule_url}" '.source.submodule_credentials // [] | [.[] | select(.url==$submodule_url and (.private_key // "") != "")] | first // empty' <<< "${payload}")
 
     if [[ -z ${submodule_cred} ]]; then
 

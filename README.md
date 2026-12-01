@@ -84,6 +84,14 @@ private_key: |
     <td>Repository where GitHub App is installed. <code>github_app_user</code> must also be set.</td>
   </tr>
   <tr>
+    <td><code>github_api_url</code> (Optional)</td>
+    <td>GitHub REST API base URL for GitHub App authentication. Defaults to <code>https://api.github.com</code> for GitHub.com, <code>https://api.HOST</code> for Enterprise Cloud hosts ending in <code>.ghe.com</code>, and <code>https://HOST/api/v3</code> for other hosts (Enterprise Server). Non-default ports are preserved; HTTPS port <code>443</code> is normalized away. An explicit HTTPS URL overrides detection; trailing slashes are removed. Embedded credentials, query strings, and fragments are not supported.</td>
+  </tr>
+  <tr>
+    <td><code>github_api_version</code> (Optional)</td>
+    <td>REST API version sent in the <code>X-GitHub-Api-Version</code> header for GitHub App requests. Defaults to <code>2022-11-28</code>. Specify a string in <code>YYYY-MM-DD</code> format supported by the target GitHub instance.</td>
+  </tr>
+  <tr>
     <td><code>password</code> (Optional)</td>
     <td>Password for HTTP(S) auth when pulling/pushing.</td>
   </tr>
@@ -97,13 +105,23 @@ private_key: |
   </tr>
   <tr>
     <td><code>submodule_credentials</code> (Optional)</td>
-    <td>List of credentials for HTTP(s) or SSH auth when pulling git submodules which are not stored in the same git server as the container repository or are protected by a different private key.
+    <td>List of credentials for HTTP(S), GitHub App, or SSH auth when pulling git submodules, including repositories on the same host that need a different App installation or credential.
       <ul>
         <li>http(s) credentials:
           <ul>
             <li><code>host</code> : The host to connect to. Note that <code>host</code> is specified with no protocol extensions.</li>
             <li><code>username</code> : Username for HTTP(S) auth when pulling submodule.</li>
             <li><code>password</code> : Password for HTTP(S) auth when pulling submodule.</li>
+            <li><code>url</code> : Alternatively, a full HTTPS repository URL instead of <code>host</code> to scope the credentials to one repository. Use this for PAT credentials on a host also using GitHub App authentication.</li>
+          </ul>
+        </li>
+        <li>GitHub App credentials:
+          <ul>
+            <li><code>url</code> : Full HTTPS repository URL, including for nested submodules. For a relative submodule URL, configure the absolute URL that Git resolves it to.</li>
+            <li><code>github_app_id</code>, <code>github_app_private_key</code> : App ID and PEM private key.</li>
+            <li><code>github_app_org</code> or <code>github_app_user</code>, with optional <code>github_app_repo</code> : Select the installation as for the main source.</li>
+            <li><code>github_api_url</code> : Optional API base URL; detected independently from the entry's URL, not inherited from the main source.</li>
+            <li><code>github_api_version</code> : Optional API version; inherits the main source's version, or defaults to <code>2022-11-28</code>.</li>
           </ul>
         </li>
         <li>ssh credentials:
@@ -120,6 +138,15 @@ submodule_credentials:
 - host: github.com
   username: git-user
   password: git-password
+  # GitHub App for a different repository/installation on the same host
+- url: https://github.com/other-org/product.git
+  github_app_id: ((product-app.id))
+  github_app_private_key: ((product-app.private-key))
+  github_app_org: other-org
+  # repository-specific PAT on a host that also uses an App
+- url: https://github.com/legacy-org/product.git
+  username: git-user
+  password: ((legacy-product.pat))
   # ssh credentials
 - url: git@github.com:org-name/repo-name.git
   private_key: |
@@ -515,6 +542,113 @@ resources:
       ...
       -----END RSA PRIVATE KEY-----
 ```
+
+### GitHub App authentication on GitHub Enterprise
+
+Register and install the App on the target GitHub instance, granting access to
+the repository. Contents read permission is needed for `check` and `get`;
+Contents write permission is needed for `put`, subject to repository rules.
+Use an HTTPS repository URI with a DNS hostname or IPv4 address, optionally with
+a port. Embedded credentials, query strings, and fragments are not supported.
+
+For Enterprise Server, the API endpoint is automatically derived from the
+repository URI. You can also set it explicitly:
+
+```yaml
+resources:
+- name: source-code
+  type: git
+  source:
+    uri: https://github.example.com/my-org/my-repo.git
+    branch: main
+    github_app_id: ((github-app.id))
+    github_app_org: my-org
+    github_app_private_key: ((github-app.private-key))
+    github_api_url: https://github.example.com/api/v3
+    github_api_version: "2022-11-28"
+```
+
+The API URL receives the App JWT, so only configure a trusted endpoint. Git
+credentials remain scoped to the repository host, even if the API host differs.
+If an internal CA is required, provide a trusted CA bundle to both curl
+(`CURL_CA_BUNDLE`) and Git (`GIT_SSL_CAINFO`) in the resource container. The
+`skip_ssl_verification` setting affects Git only, not the API requests.
+
+Do not enable `debug: true` when using App credentials: shell tracing can expose
+private keys and tokens. Each resource invocation generates an installation
+token; tokens are not refreshed within a long-running invocation.
+
+If any `github_app_*` setting has a nonempty value, the main source must provide
+the complete App configuration. Missing App ID, PEM key, or organization/user
+selection fails the operation rather than falling back to PAT credentials. When
+all App settings are absent, empty, or null, existing PAT/SSH authentication is
+unchanged. Submodule App entries always require complete configuration.
+
+The API version defaults to `2022-11-28`; set `github_api_version` if your instance
+requires another supported version. GitHub Enterprise Server release versions and
+REST API versions are different: check the instance's supported API versions.
+
+Failed API requests stop the resource operation and report the curl exit code and
+HTTP status without logging response bodies or raw curl diagnostics. For HTTP
+`000`, check container DNS, VPN/proxy connectivity, and CA trust (curl exit `60`
+indicates certificate verification failure). For `401`, check the App ID, private
+key, and system clock; for `403`/`404`, check installation access and permissions.
+An unsupported or retired API version may return `400` or `410`. Redirects are not
+followed; configure the final API endpoint directly.
+
+See [manual Enterprise App testing](docs/github-app-enterprise-testing.md) for
+build commands, a private-repository check/get/put smoke test, and Concourse
+validation steps. The existing SSH/proxy integration suite does not test App
+authentication.
+
+#### Submodules using other Apps
+
+The main source's App token remains available to HTTPS repositories on its host.
+Submodules covered by that installation do not need another App entry, provided
+the installation grants access to every required repository. For a different App
+or installation, configure a repository-specific entry:
+
+```yaml
+source:
+  uri: https://github.example.com/landscape-org/landscape.git
+  github_app_id: ((landscape-app.id))
+  github_app_private_key: ((landscape-app.private-key))
+  github_app_org: landscape-org
+  submodule_credentials:
+  - url: https://github.example.com/product-org/product.git
+    github_app_id: ((product-app.id))
+    github_app_private_key: ((product-app.private-key))
+    github_app_org: product-org
+```
+
+Each App entry obtains its own installation token before Git operations. Its
+credential helper matches the HTTPS host and repository path, overriding the
+main host-wide helper for that repository only. URLs with and without a final
+`.git` suffix are treated as the same repository. Declare nested repositories too
+if they require separate credentials. These helpers apply to commit and tag gets
+and recursive submodule fetches; URL-specific App entries are not SSH keys.
+
+An entry must choose App, username/password, or SSH credentials, not mix methods.
+Incomplete App entries, duplicate repository URLs, and entries overriding the
+main repository URL fail instead of silently using another credential. Failure
+to generate a submodule token stops the resource operation. Existing host-based
+PAT and SSH entries remain supported; when mixing PATs and Apps on one host, use
+HTTPS `url` entries for PATs too so the main App helper cannot take precedence.
+
+Tokens are regenerated for each check/get/put invocation, not refreshed during
+a single long-running operation. Repository-specific helpers from a previous
+invocation are cleared before applying the current submodule configuration.
+The resource also clears its previous main App helper when the main source's
+App configuration is removed, so reused containers can switch back to PAT auth.
+Cleanup tolerates already-missing Git settings but fails on unexpected Git
+configuration errors, retaining its tracking file so cleanup can be retried.
+
+To validate on Enterprise Server, use private parent, child, and nested scratch
+repositories with separate App installations. Run a recursive get without PATs,
+confirm all pinned commits are checked out, then repeat with a URL-specific PAT
+for one child. Verify that denying a child App access fails; a successful main
+repository clone alone does not validate submodule authentication. Do not enable
+debug logging or use production credentials during this test.
 
 ## Behavior
 
@@ -1030,6 +1164,13 @@ Run the tests with the following command:
 ```sh
 docker build -t git-resource --target tests .
 ```
+
+The normal suite includes a local GitHub App integration fixture for real HTTPS
+recursive clones with multiple installations and mixed PAT/App credentials. It
+needs no external GitHub credentials or repositories. The Docker test stage
+installs `openssh-keygen`, Python (the HTTPS fixture server), and
+`git-daemon` (Git's HTTP backend). These dependencies are not added to the
+production resource image.
 
 #### Note about the integration tests
 

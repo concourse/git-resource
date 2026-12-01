@@ -4,6 +4,11 @@ set -e
 
 source $(dirname $0)/helpers.sh
 
+it_stops_get_when_github_app_authentication_fails() {
+  assert_github_app_authentication_stops_entrypoint in
+  assert_github_app_authentication_stops_entrypoint in incomplete
+}
+
 it_can_get_from_url() {
   local repo=$(init_repo)
   local ref=$(make_commit $repo)
@@ -1179,3 +1184,4 @@ run it_returns_list_without_tags_in_metadata
 run it_returns_list_of_all_tags_in_metadata
 run it_can_get_from_url_at_branch_with_search_remote_refs
 run it_errors_when_there_are_unknown_keys_in_params
+run it_stops_get_when_github_app_authentication_fails

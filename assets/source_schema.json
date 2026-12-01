@@ -37,5 +37,7 @@
   "github_app_private_key": "",
   "github_app_org": "",
   "github_app_user": "",
-  "github_app_repo": ""
+  "github_app_repo": "",
+  "github_api_url": "",
+  "github_api_version": ""
 }
