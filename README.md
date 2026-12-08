@@ -596,11 +596,6 @@ key, and system clock; for `403`/`404`, check installation access and permission
 An unsupported or retired API version may return `400` or `410`. Redirects are not
 followed; configure the final API endpoint directly.
 
-See [manual Enterprise App testing](docs/github-app-enterprise-testing.md) for
-build commands, a private-repository check/get/put smoke test, and Concourse
-validation steps. The existing SSH/proxy integration suite does not test App
-authentication.
-
 #### Submodules using other Apps
 
 The main source's App token remains available to HTTPS repositories on its host.
