@@ -4,6 +4,11 @@ set -e
 
 source $(dirname $0)/helpers.sh
 
+it_stops_put_when_github_app_authentication_fails() {
+  assert_github_app_authentication_stops_entrypoint out
+  assert_github_app_authentication_stops_entrypoint out incomplete
+}
+
 it_can_put_to_url() {
   local repo1=$(init_repo)
 
@@ -867,3 +872,4 @@ run it_will_fail_put_with_conflicting_tag_and_not_force_push
 run it_can_put_with_refs_prefix
 run it_can_put_to_url_with_push_options
 run it_errors_when_there_are_unknown_keys_in_params
+run it_stops_put_when_github_app_authentication_fails

@@ -58,7 +58,7 @@ ADD assets/ /opt/resource/
 RUN chmod +x /opt/resource/*
 
 FROM resource AS tests
-RUN apk --no-cache add openssh-keygen
+RUN apk --no-cache add openssh-keygen python3 git-daemon
 ADD test/ /tests
 RUN /tests/all.sh
 
