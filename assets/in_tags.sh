@@ -9,14 +9,20 @@ commit_verification_keys=$(jq -r '(.source.commit_verification_keys // [])[]' <<
 gpg_keyserver=$(jq -r '.source.gpg_keyserver // "hkp://keyserver.ubuntu.com/"' <<< "$payload")
 short_ref_format=$(jq -r '(.params.short_ref_format // "%s")' <<< "$payload")
 timestamp_format=$(jq -r '(.params.timestamp_format // "iso8601")' <<< "$payload")
+depth=$(jq -r '(.params.depth // 1)' <<< "$payload")
 
 if [ "$disable_git_lfs" == "true" ]; then
   # skip the fetching of LFS objects for all following git commands
   export GIT_LFS_SKIP_SMUDGE=1
 fi
 
+depthflag=""
+if test "$depth" -gt 0 2> /dev/null; then
+  depthflag="--depth $depth"
+fi
+
 git config --global advice.detachedHead false
-git clone --progress --depth 1 --branch "$tag" "$uri" "$destination"
+git clone --progress $depthflag --branch "$tag" "$uri" "$destination"
 
 cd $destination
 
