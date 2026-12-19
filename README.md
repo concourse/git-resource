@@ -386,7 +386,7 @@ The following fields are used exclusively by `version_type: tags`.
         <ul>
         <li><code>^v[0-9]+\.[0-9]+\.[0-9]+$</code> - Matches tags like <code>v1.2.3</code> and won't match tags that include metadata or labels</li>
         <li><code>^v2\.[0-9]+\.[0-9]+$</code> - Matches tags starting with <code>v2</code></li>
-        <ul>
+        </ul>
     </td>
   </tr>
   <tr>
@@ -478,6 +478,23 @@ Fetching a repo with only 100 commits of history:
   params: {depth: 100}
 ```
 
+Fetching a tag with its full history (`version_type: tags`):
+
+``` yaml
+resources:
+- name: source-code-tags
+  type: git
+  source:
+    uri: git@github.com:concourse/git-resource.git
+    version_type: tags
+
+jobs:
+- name: build
+  plan:
+  - get: source-code-tags
+    params: {depth: 0}
+```
+
 Pushing local commits to the repo:
 
 ``` yaml
@@ -562,7 +579,7 @@ correct key is provided set in `source.git_crypt_key`.
         the repository.
     </td>
   </tr>
-<tr>
+  <tr>
     <td><code>fetch</code><br/><i>Optional</i></td>
     <td>
         Additional branches to fetch and make available in the cloned repository.
@@ -867,8 +884,9 @@ Each version emitted will be the tag and the ref it points to.
 
 ### `get`: Clone the repository at the given tag
 
-Shallow clones the repository to the destination, checking out the given
-tag in a detached HEAD state.
+Clones the repository to the destination, checking out the given tag in a
+detached HEAD state. By default, the clone is shallow (`--depth 1`). Use the
+`depth` parameter to fetch more history, or all of it.
 
 `git-crypt` encrypted repositories will automatically be decrypted, when the
 correct key is provided set in `source.git_crypt_key`.
@@ -932,6 +950,21 @@ export GIT_TRACE=1
 export GIT_TRACE_PACKFILE=1
 export GIT_CURL_VERBOSE=1
         </pre>
+    </td>
+  </tr>
+  <tr>
+    <td><code>depth</code><br/><i>Optional</i></td>
+    <td>
+        Controls how much history is cloned, using the <code>--depth</code>
+        option.
+        <ul>
+          <li>Not set (default): shallow clone with a depth of <code>1</code>.</li>
+          <li>A positive integer <code>N</code>: shallow clone with a depth of
+              <code>N</code>.</li>
+          <li><code>0</code>: no depth limit; the full history is cloned.</li>
+        </ul>
+        Note that the default differs from <code>version_type: commits</code>, 
+        where an unset <code>depth</code> means a full clone.
     </td>
   </tr>
 </table>

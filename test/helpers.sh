@@ -1354,6 +1354,26 @@ get_tags() {
   }" | ${resource_dir}/in "$dest" | tee /dev/stderr
 }
 
+get_tags_at_depth() {
+  local uri=$1
+  local tag=$2
+  local depth=$3
+  local dest=$4
+
+  jq -n "{
+    source: {
+      uri: $(echo $uri | jq -R .),
+      version_type: \"tags\"
+    },
+    version: {
+      tag: $(echo $tag | jq -R .)
+    },
+    params: {
+      depth: $depth
+    }
+  }" | ${resource_dir}/in "$dest" | tee /dev/stderr
+}
+
 get_uri_with_all_branches() {
   jq -n "{
     source: {
